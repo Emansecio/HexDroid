@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hex</string>
+    <string name="tile_label">Hex Push-to-Talk</string>
+    <string name="accessibility_service_label">Hex · Ditado Push-to-Talk</string>
+    <string name="accessibility_service_description">Exibe a bolha flutuante do Hex e insere o texto ditado localmente direto no campo de chat aberto (ou salva no Ctrl+V quando nenhum campo estiver em foco). Não lê senhas nem envia áudio para a nuvem.</string>
+</resources>

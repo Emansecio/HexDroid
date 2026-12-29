@@ -1,0 +1,2 @@
+-keep class io.emansec.hex.asr.TinyAsrNative { *; }
+-dontwarn java.lang.invoke.StringConcatFactory

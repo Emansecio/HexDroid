@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer pointy-top hexagon ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,24 L79.98,39 L79.98,69 L54,84 L28.02,69 L28.02,39 Z"
+        android:strokeWidth="3.2"
+        android:strokeColor="#E6E9F2"
+        android:strokeLineJoin="round" />
+    <!-- Middle concentric hexagon ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,34 L71.32,44 L71.32,64 L54,74 L36.68,64 L36.68,44 Z"
+        android:strokeWidth="2.6"
+        android:strokeColor="#7C87F7"
+        android:strokeLineJoin="round" />
+    <!-- Inner solid hexagon core -->
+    <path
+        android:fillColor="#F4F6FB"
+        android:pathData="M54,44.5 L62.23,49.25 L62.23,58.75 L54,63.5 L45.77,58.75 L45.77,49.25 Z" />
+</vector>
