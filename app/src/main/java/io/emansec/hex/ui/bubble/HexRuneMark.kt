@@ -56,10 +56,13 @@ fun HexRuneMark(
     val breatheState = if (isAnimatedMode) {
         val infinite = rememberInfiniteTransition(label = "hex_rune_loop")
         infinite.animateFloat(
-            initialValue = 0.96f,
-            targetValue = 1.04f,
+            initialValue = 0.95f,
+            targetValue = 1.055f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+                animation = tween(
+                    durationMillis = if (mode == HexRuneVisualMode.TRANSCRIBING) 780 else 1100,
+                    easing = FastOutSlowInEasing
+                ),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "breathe"
@@ -74,7 +77,7 @@ fun HexRuneMark(
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
                 animation = tween(
-                    durationMillis = if (mode == HexRuneVisualMode.TRANSCRIBING) 1200 else 6500,
+                    durationMillis = if (mode == HexRuneVisualMode.TRANSCRIBING) 850 else 1900,
                     easing = LinearEasing
                 ),
                 repeatMode = RepeatMode.Restart
@@ -197,13 +200,13 @@ fun HexRuneMark(
                             }
 
                             val outerRot = when (mode) {
-                                HexRuneVisualMode.RECORDING -> orbitalDeg * 0.35f
+                                HexRuneVisualMode.RECORDING -> orbitalDeg * 0.85f
                                 HexRuneVisualMode.TRANSCRIBING -> orbitalDeg
                                 else -> 0f
                             }
                             val midRot = when (mode) {
-                                HexRuneVisualMode.RECORDING -> -orbitalDeg * 0.5f
-                                HexRuneVisualMode.TRANSCRIBING -> -orbitalDeg * 1.4f
+                                HexRuneVisualMode.RECORDING -> -orbitalDeg * 1.35f
+                                HexRuneVisualMode.TRANSCRIBING -> -orbitalDeg * 1.65f
                                 else -> 0f
                             }
 

@@ -311,11 +311,19 @@ fun HexMorphingPillSurface(
         state is BubbleState.Transcribing ||
         (state is BubbleState.Delivered && state.mode == DeliveryMode.INJECTED_TO_CHAT)
 
+    val showPreviewRow = state is BubbleState.Recording &&
+        livePreview.isNotBlank() && !state.cancelArmed && !state.lockArmed
+
     val targetWidth by animateDpAsState(
         targetValue = when (state) {
             is BubbleState.Idle -> orbSizeDp.dp
             is BubbleState.Transcribing -> orbSizeDp.dp
-            is BubbleState.Recording -> if (state.locked) 244.dp else 224.dp
+            is BubbleState.Recording -> when {
+                state.locked && showPreviewRow -> 268.dp
+                state.locked -> 244.dp
+                showPreviewRow -> 252.dp
+                else -> 216.dp
+            }
             is BubbleState.Delivered -> if (state.mode == DeliveryMode.INJECTED_TO_CHAT) {
                 orbSizeDp.dp
             } else {
@@ -325,7 +333,7 @@ fun HexMorphingPillSurface(
         },
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessMediumLow
+            stiffness = Spring.StiffnessMedium
         ),
         label = "pill_width"
     )
@@ -334,7 +342,7 @@ fun HexMorphingPillSurface(
         targetValue = when (state) {
             is BubbleState.Idle -> orbSizeDp.dp
             is BubbleState.Transcribing -> orbSizeDp.dp
-            is BubbleState.Recording -> if (livePreview.isNotBlank()) 64.dp else 50.dp
+            is BubbleState.Recording -> if (showPreviewRow) 74.dp else 46.dp
             is BubbleState.Delivered -> if (state.mode == DeliveryMode.INJECTED_TO_CHAT) {
                 orbSizeDp.dp
             } else {
@@ -344,7 +352,7 @@ fun HexMorphingPillSurface(
         },
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessMediumLow
+            stiffness = Spring.StiffnessMedium
         ),
         label = "pill_height"
     )
@@ -379,7 +387,12 @@ fun HexMorphingPillSurface(
         label = "wash_color"
     )
 
-    val shape = RoundedCornerShape(percent = 50)
+    val cornerRadius by animateDpAsState(
+        targetValue = if (showPreviewRow) 21.dp else 28.dp,
+        animationSpec = tween(150),
+        label = "pill_corner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -406,7 +419,7 @@ fun HexMorphingPillSurface(
                 ),
                 shape = shape
             )
-            .padding(horizontal = if (isCircularOrb) 0.dp else 12.dp)
+            .padding(horizontal = if (isCircularOrb) 0.dp else 14.dp)
     ) {
         when (state) {
             is BubbleState.Idle -> {
@@ -530,34 +543,30 @@ fun HexMorphingPillSurface(
                     }
 
                     AnimatedVisibility(
-                        visible = livePreview.isNotBlank() && !state.cancelArmed && !state.lockArmed,
+                        visible = showPreviewRow,
                         enter = fadeIn(tween(110)),
                         exit = fadeOut(tween(80))
                     ) {
                         val tailPreview = remember(livePreview) { formatLiveTailPreview(livePreview) }
-                        Text(
-                            text = tailPreview,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = HexPalette.InkMuted,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Clip,
-                            modifier = Modifier
-                                .padding(top = 2.dp, start = 4.dp, end = 4.dp)
-                                .widthIn(max = 200.dp)
-                        )
-                    }
-
-                    if (livePreview.isBlank() && !state.locked && !state.cancelArmed && !state.lockArmed) {
-                        val hintArrow = if (dockedRight) "← cancelar · ↑ travar" else "→ cancelar · ↑ travar"
-                        Text(
-                            text = hintArrow,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = HexPalette.InkSubtle,
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            modifier = Modifier.padding(start = 30.dp)
-                        )
+                        Column {
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(min = 180.dp, max = 240.dp)
+                                    .height(0.75.dp)
+                                    .background(HexPalette.Hairline)
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = tailPreview,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFFE4E4E7),
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Clip,
+                                modifier = Modifier.widthIn(max = 240.dp)
+                            )
+                        }
                     }
                 }
             }

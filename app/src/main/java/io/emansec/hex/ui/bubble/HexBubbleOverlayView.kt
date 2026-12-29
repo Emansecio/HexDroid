@@ -11,6 +11,8 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.fonts.Font
+import android.graphics.fonts.FontFamily
 import android.os.Build
 import android.os.SystemClock
 import android.text.TextPaint
@@ -40,6 +42,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -84,8 +87,10 @@ class HexBubbleOverlayView(
         const val COLOR_HAIRLINE_STRONG = 0x24FFFFFF
 
         const val COLOR_INK_PRIMARY = 0xFFF4F4F5.toInt()
+        const val COLOR_INK_PREVIEW = 0xFFE4E4E7.toInt()
         const val COLOR_INK_MUTED = 0xFFA1A1AA.toInt()
         const val COLOR_INK_SUBTLE = 0xFF71717A.toInt()
+        const val COLOR_DIVIDER_SUBTLE = 0x14FFFFFF
 
         const val COLOR_ACCENT_PRIMARY = 0xFF6E7BF2.toInt()
         const val COLOR_ACCENT_BRIGHT = 0xFF9AA4FF.toInt()
@@ -138,10 +143,14 @@ class HexBubbleOverlayView(
         strokeJoin = Paint.Join.ROUND
         strokeWidth = dp(1.75f)
     }
+    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(0.75f)
+        color = COLOR_DIVIDER_SUBTLE
+    }
     private val labelTextPaint: TextPaint
     private val timerTextPaint: TextPaint
     private val previewTextPaint: TextPaint
-    private val hintTextPaint: TextPaint
 
     private val pillRect = RectF()
     private val barRect = RectF()
@@ -153,14 +162,17 @@ class HexBubbleOverlayView(
     private var cachedBgHeight = -1f
     private var cachedRimHeight = -1f
     private var cachedRimColor = 0
+    private var cachedPreviewFadeLeft = -1f
+    private var previewFadeShader: LinearGradient? = null
 
     // Live reactive state mirrored from flows
     private var settings: HexSettings = preferences.settings.value
     private var bubbleState: BubbleState = coordinator.bubbleState.value
     private var livePreviewRaw: String = ""
-    private var livePreviewTail: String = ""
+    private var livePreviewClean: String = ""
     private var micMuted: Boolean = false
-    private var waveformBars: FloatArray = FloatArray(11) { 0.14f }
+    private var targetWaveformBars: FloatArray = FloatArray(11) { 0.14f }
+    private var displayedWaveformBars: FloatArray = FloatArray(11) { 0.14f }
     private var lastInteractionMs: Long = lastInteractionMsFlow.value
     private var inputFieldFocused: Boolean = inputFieldFocusedFlow.value
     private var isAutoDimmed: Boolean = false
@@ -195,45 +207,50 @@ class HexBubbleOverlayView(
     private var autoDimJob: Job? = null
 
     init {
-        val baseFont = runCatching {
-            ResourcesCompat.getFont(context, R.font.inter_variable)
-        }.getOrNull() ?: Typeface.SANS_SERIF
-
-        fontRegular = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Typeface.create(baseFont, 400, false)
-        } else {
-            baseFont
-        }
-        fontMedium = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Typeface.create(baseFont, 500, false)
-        } else {
-            Typeface.create(baseFont, Typeface.BOLD)
-        }
+        fontRegular = loadInterVariableTypeface(weight = 460, opsz = 14)
+        fontMedium = loadInterVariableTypeface(weight = 560, opsz = 14)
 
         labelTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = fontMedium
-            textSize = sp(12f)
+            textSize = sp(12.2f)
             color = COLOR_INK_PRIMARY
+            letterSpacing = -0.01f
         }
         timerTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = fontMedium
             textSize = sp(12f)
             color = COLOR_INK_MUTED
             fontFeatureSettings = "tnum, cv01"
+            letterSpacing = -0.01f
         }
         previewTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = fontRegular
-            textSize = sp(11.5f)
-            color = COLOR_INK_MUTED
-        }
-        hintTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            typeface = fontMedium
-            textSize = sp(10f)
-            color = COLOR_INK_SUBTLE
+            textSize = sp(13f)
+            color = COLOR_INK_PREVIEW
+            letterSpacing = -0.012f
         }
 
         isClickable = true
         isFocusable = false
+    }
+
+    private fun loadInterVariableTypeface(weight: Int, opsz: Int): Typeface {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val font = Font.Builder(context.resources, R.font.inter_variable)
+                    .setFontVariationSettings("'wght' $weight, 'opsz' $opsz")
+                    .build()
+                return Typeface.CustomFallbackBuilder(FontFamily.Builder(font).build()).build()
+            }
+        }
+        val fallback = runCatching {
+            ResourcesCompat.getFont(context, R.font.inter_variable)
+        }.getOrNull() ?: Typeface.SANS_SERIF
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(fallback, weight, false)
+        } else {
+            fallback
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -269,9 +286,9 @@ class HexBubbleOverlayView(
             coordinator.livePreviewText.collect { text ->
                 if (livePreviewRaw == text) return@collect
                 livePreviewRaw = text
-                val hadPreview = livePreviewTail.isNotEmpty()
+                val hadPreview = livePreviewClean.isNotEmpty()
                 updatePreviewTail()
-                val hasPreview = livePreviewTail.isNotEmpty()
+                val hasPreview = livePreviewClean.isNotEmpty()
                 if (bubbleState is BubbleState.Recording) {
                     if (hadPreview != hasPreview) {
                         animateToTargetDimensions()
@@ -289,7 +306,7 @@ class HexBubbleOverlayView(
         }
         scope.launch {
             coordinator.waveformBars.collect { bars ->
-                waveformBars = bars
+                targetWaveformBars = bars
                 if (bubbleState is BubbleState.Recording) {
                     invalidate()
                 }
@@ -335,10 +352,10 @@ class HexBubbleOverlayView(
 
     private fun updatePreviewTail() {
         val visible = if (settings.liveStreamingPreview) livePreviewRaw else ""
-        livePreviewTail = if (visible.isBlank()) {
+        livePreviewClean = if (visible.isBlank()) {
             ""
         } else {
-            formatLiveTailPreview(coordinator.formatLivePreview(visible))
+            formatLiveCleanPreview(coordinator.formatLivePreview(visible))
         }
     }
 
@@ -422,8 +439,14 @@ class HexBubbleOverlayView(
             is BubbleState.Idle -> orbPx to orbPx
             is BubbleState.Transcribing -> orbPx to orbPx
             is BubbleState.Recording -> {
-                val w = dp(if (st.locked) 244f else 224f)
-                val h = dp(if (livePreviewTail.isNotEmpty()) 64f else 50f)
+                val showPreview = livePreviewClean.isNotEmpty() && !st.cancelArmed && !st.lockArmed
+                val w = when {
+                    st.locked && showPreview -> dp(268f)
+                    st.locked -> dp(244f)
+                    showPreview -> dp(252f)
+                    else -> dp(216f)
+                }
+                val h = dp(if (showPreview) 74f else 46f)
                 w to h
             }
             is BubbleState.Delivered -> if (st.mode == DeliveryMode.INJECTED_TO_CHAT) {
@@ -456,8 +479,8 @@ class HexBubbleOverlayView(
         val startH = curHeightPx
         val expanding = newW > startW || newH > startH
         sizeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (expanding) 210L else 175L
-            interpolator = if (expanding) OvershootInterpolator(0.55f) else DecelerateInterpolator(1.6f)
+            duration = if (expanding) 170L else 140L
+            interpolator = if (expanding) OvershootInterpolator(0.42f) else DecelerateInterpolator(1.6f)
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
                 curWidthPx = (startW + (newW - startW) * f).coerceAtLeast(dp(34f))
@@ -476,23 +499,41 @@ class HexBubbleOverlayView(
             loopAnimator = null
             orbitalDeg = 0f
             breathePhase = 1f
+            for (i in displayedWaveformBars.indices) displayedWaveformBars[i] = 0.14f
             return
         }
         if (loopAnimator?.isRunning == true) return
 
         var lastFrameMs = SystemClock.elapsedRealtime()
         loopAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2400L
+            duration = 1200L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
                 val now = SystemClock.elapsedRealtime()
-                val dt = ((now - lastFrameMs).coerceIn(0L, 64L)) / 1000f
+                val dt = ((now - lastFrameMs).coerceIn(1L, 64L)) / 1000f
                 lastFrameMs = now
-                val degPerSec = if (bubbleState is BubbleState.Transcribing) 300f else 55.4f
+
+                // Smooth 120 Hz waveform interpolation between 12.5 Hz audio meter chunks
+                val ease = 1f - exp(-dt * 24f)
+                val target = targetWaveformBars
+                val n = minOf(displayedWaveformBars.size, target.size)
+                for (i in 0 until n) {
+                    displayedWaveformBars[i] += (target[i] - displayedWaveformBars[i]) * ease
+                }
+
+                // Brisk, responsive Hex rune rotation (accelerates subtly with voice energy)
+                val energy = if (bubbleState is BubbleState.Recording) averageWaveformEnergy() else 0f
+                val degPerSec = if (bubbleState is BubbleState.Transcribing) {
+                    420f
+                } else {
+                    155f + energy * 185f
+                }
                 orbitalDeg = (orbitalDeg + degPerSec * dt) % 360f
-                val tRad = (now % 2400L) / 2400.0 * (2.0 * PI)
-                breathePhase = 1.0f + 0.04f * sin(tRad).toFloat()
+
+                val cycleMs = if (bubbleState is BubbleState.Transcribing) 780L else 1100L
+                val tRad = (now % cycleMs) / cycleMs.toDouble() * (2.0 * PI)
+                breathePhase = 1.0f + 0.055f * sin(tRad).toFloat()
                 invalidate()
             }
             start()
@@ -636,7 +677,13 @@ class HexBubbleOverlayView(
 
         val strokeInset = dp(0.75f)
         pillRect.set(strokeInset, strokeInset, w - strokeInset, h - strokeInset)
-        val radius = minOf(pillRect.width(), pillRect.height()) / 2f
+        // Use a balanced 22 dp rounded card corner when expanded for 2-row live preview so bottom
+        // text is never pinched by oversized semicircle corners; full capsule/circle otherwise.
+        val maxCorner = minOf(pillRect.width(), pillRect.height()) / 2f
+        val st = bubbleState
+        val isTwoRowRecording = st is BubbleState.Recording &&
+            livePreviewClean.isNotEmpty() && !st.cancelArmed && !st.lockArmed && h > dp(56f)
+        val radius = if (isTwoRowRecording) minOf(maxCorner, dp(21f)) else maxCorner
 
         // Background obsidian vertical gradient
         if (cachedBgHeight != h) {
@@ -650,7 +697,6 @@ class HexBubbleOverlayView(
         canvas.drawRoundRect(pillRect, radius, radius, bgPaint)
 
         // Optional semantic wash (crimson only on cancel/error)
-        val st = bubbleState
         val showCrimsonWash = (st is BubbleState.Recording && st.cancelArmed) ||
             (st is BubbleState.Notice && st.isError)
         if (showCrimsonWash) {
@@ -732,9 +778,9 @@ class HexBubbleOverlayView(
     }
 
     private fun drawRecordingPill(canvas: Canvas, w: Float, h: Float, st: BubbleState.Recording) {
-        val padH = dp(12f)
-        val hasBottomLine = livePreviewTail.isNotEmpty() || (!st.locked && !st.cancelArmed && !st.lockArmed)
-        val topRowCy = if (hasBottomLine) h * 0.38f else h * 0.50f
+        val showPreviewRow = livePreviewClean.isNotEmpty() && !st.cancelArmed && !st.lockArmed && h >= dp(58f)
+        val padH = dp(14f)
+        val topRowCy = if (showPreviewRow) dp(23f) else h * 0.50f
 
         // Left: 22dp HexRuneMark (or crimson X if cancelArmed)
         val runeSize = dp(22f)
@@ -747,7 +793,7 @@ class HexBubbleOverlayView(
 
         // Right-anchored elements: locked buttons [X][✓] + MM:SS timer
         var rightEdge = w - padH
-        val btnSize = dp(28f)
+        val btnSize = dp(26f)
         val btnGap = dp(6f)
         if (st.locked) {
             val finishLeft = rightEdge - btnSize
@@ -771,8 +817,8 @@ class HexBubbleOverlayView(
         canvas.drawText(timerStr, timerX, timerBaseline, timerTextPaint)
 
         // Center content between rune and timer
-        val centerLeft = padH + runeSize + dp(8f)
-        val centerRight = (timerX - dp(8f)).coerceAtLeast(centerLeft + dp(8f))
+        val centerLeft = padH + runeSize + dp(9f)
+        val centerRight = (timerX - dp(9f)).coerceAtLeast(centerLeft + dp(8f))
         val centerAvailW = centerRight - centerLeft
 
         when {
@@ -797,24 +843,44 @@ class HexBubbleOverlayView(
                 canvas.drawText(clipped, 0, clipped.length, centerLeft, baseline, labelTextPaint)
             }
             else -> {
-                drawWaveformBars(canvas, centerLeft, centerRight, topRowCy, dp(22f))
+                drawWaveformBars(canvas, centerLeft, centerRight, topRowCy, dp(20f))
             }
         }
 
-        // Bottom line: live preview tail or subtle gesture hint
-        if (livePreviewTail.isNotEmpty() && !st.cancelArmed && !st.lockArmed) {
-            val previewLeft = padH + dp(4f)
-            val previewAvail = (w - padH * 2f - dp(8f)).coerceAtLeast(0f)
-            val clipped = TextUtils.ellipsize(livePreviewTail, previewTextPaint, previewAvail, TextUtils.TruncateAt.START)
-            val previewCy = h * 0.77f
+        // Clean bottom live-caption band with hairline divider and soft left-edge fade (zero corner clipping!)
+        if (showPreviewRow) {
+            val dividerY = dp(42f)
+            canvas.drawLine(padH, dividerY, w - padH, dividerY, dividerPaint)
+
+            val previewLeft = padH
+            val previewRight = w - padH
+            val previewAvail = (previewRight - previewLeft).coerceAtLeast(0f)
+            val previewCy = (dividerY + h) * 0.50f - dp(0.5f)
             val baseline = previewCy - (previewTextPaint.ascent() + previewTextPaint.descent()) / 2f
-            canvas.drawText(clipped, 0, clipped.length, previewLeft, baseline, previewTextPaint)
-        } else if (livePreviewTail.isEmpty() && !st.locked && !st.cancelArmed && !st.lockArmed) {
-            val hint = if (settings.dockedRight) "← cancelar · ↑ travar" else "→ cancelar · ↑ travar"
-            val hintLeft = padH + dp(30f)
-            val hintCy = h * 0.78f
-            val baseline = hintCy - (hintTextPaint.ascent() + hintTextPaint.descent()) / 2f
-            canvas.drawText(hint, hintLeft, baseline, hintTextPaint)
+            val textW = previewTextPaint.measureText(livePreviewClean)
+
+            canvas.save()
+            canvas.clipRect(previewLeft, dividerY + dp(1f), previewRight, h - dp(4f))
+            if (textW <= previewAvail) {
+                previewTextPaint.shader = null
+                canvas.drawText(livePreviewClean, previewLeft, baseline, previewTextPaint)
+            } else {
+                // Anchor newest spoken words cleanly at the right edge with a silky left-edge fade
+                if (cachedPreviewFadeLeft != previewLeft || previewFadeShader == null) {
+                    previewFadeShader = LinearGradient(
+                        previewLeft, 0f,
+                        previewLeft + dp(26f), 0f,
+                        0x00E4E4E7,
+                        COLOR_INK_PREVIEW,
+                        Shader.TileMode.CLAMP
+                    )
+                    cachedPreviewFadeLeft = previewLeft
+                }
+                previewTextPaint.shader = previewFadeShader
+                canvas.drawText(livePreviewClean, previewRight - textW, baseline, previewTextPaint)
+                previewTextPaint.shader = null
+            }
+            canvas.restore()
         }
     }
 
@@ -846,7 +912,7 @@ class HexBubbleOverlayView(
     }
 
     private fun drawWaveformBars(canvas: Canvas, left: Float, right: Float, cy: Float, maxH: Float) {
-        val bars = waveformBars
+        val bars = displayedWaveformBars
         val count = bars.size
         if (count == 0 || right <= left) return
         val availW = right - left
@@ -936,13 +1002,13 @@ class HexBubbleOverlayView(
             else -> 0xE0_6E7BF2.toInt()
         }
         val outerRot = when (mode) {
-            HexRuneVisualMode.RECORDING -> orbitalDeg * 0.35f
+            HexRuneVisualMode.RECORDING -> orbitalDeg * 0.85f
             HexRuneVisualMode.TRANSCRIBING -> orbitalDeg
             else -> 0f
         }
         val midRot = when (mode) {
-            HexRuneVisualMode.RECORDING -> -orbitalDeg * 0.5f
-            HexRuneVisualMode.TRANSCRIBING -> -orbitalDeg * 1.4f
+            HexRuneVisualMode.RECORDING -> -orbitalDeg * 1.35f
+            HexRuneVisualMode.TRANSCRIBING -> -orbitalDeg * 1.65f
             else -> 0f
         }
 
@@ -1033,7 +1099,7 @@ class HexBubbleOverlayView(
     }
 
     private fun averageWaveformEnergy(): Float {
-        val arr = waveformBars
+        val arr = displayedWaveformBars
         if (arr.isEmpty()) return 0f
         var sum = 0f
         for (i in arr.indices) sum += arr[i]
@@ -1046,17 +1112,9 @@ class HexBubbleOverlayView(
             y >= rect.top - slop && y <= rect.bottom + slop
     }
 
-    private fun formatLiveTailPreview(raw: String, maxChars: Int = 32): String {
+    private fun formatLiveCleanPreview(raw: String): String {
         val clean = raw.replace('\n', ' ').replace(Regex(" {2,}"), " ").trim()
-        if (clean.length <= maxChars) return clean
-        val window = clean.takeLast(maxChars - 1)
-        val firstSpace = window.indexOf(' ')
-        val clipped = if (firstSpace in 1..(window.length / 2)) {
-            window.substring(firstSpace + 1)
-        } else {
-            window
-        }
-        return "…$clipped"
+        return if (clean.length <= 96) clean else clean.takeLast(96)
     }
 
     private fun formatDurationMmSs(totalSec: Int): String {
