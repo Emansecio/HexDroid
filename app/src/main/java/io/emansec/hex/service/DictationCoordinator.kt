@@ -53,15 +53,17 @@ class DictationCoordinator(
     val livePreviewText: StateFlow<String> = asrEngine.livePreviewText
     val micMutedWarning: StateFlow<Boolean> = audioCapture.micMutedWarning
 
-    fun formatLivePreview(raw: String): String = lexicon.applyPreferredSpelling(raw)
-
     private var timerJob: Job? = null
     private var settleJob: Job? = null
     private var sessionInitJob: Job? = null
     private var liveInjectionJob: Job? = null
     private var activeLiveSession: LiveInsertionSession? = null
+    private var activeFieldContext: String = ""
     private var activeCaptureToken: Long = 0L
     private var recordStartElapsedMs: Long = 0L
+
+    fun formatLivePreview(raw: String): String =
+        lexicon.applyPreferredSpelling(raw, surroundingContext = activeFieldContext)
 
     /** Starts waking a hibernated native model in parallel while the user holds the orb. */
     fun prewarmForTouchDown() {
@@ -84,6 +86,10 @@ class DictationCoordinator(
             MicPrimeActivity.launchToPrime(appContext)
         }
 
+        // Flush any pending post-dictation correction edit from the previous message BEFORE opening
+        // the next TinyASR session so the learned fix immediately biases the new dictation.
+        HexAccessibilityService.activeInstance?.stopCorrectionWatch(commitPending = true)
+
         settleJob?.cancel()
         sessionInitJob?.cancel()
         liveInjectionJob?.cancel()
@@ -92,8 +98,12 @@ class DictationCoordinator(
         activeCaptureToken = token
 
         // Snapshot currently focused chat/text field so words stream live into it as the user speaks
+        // and existing words around the cursor bias TinyASR's native BPE decoder.
         val liveSession = TextInjector.beginLiveInsertionSession()
         activeLiveSession = liveSession
+        val fieldContextText = buildFieldContext(liveSession)
+        activeFieldContext = fieldContextText
+        val targetPackage = liveSession?.targetPackage
 
         // Transition immediately to Recording so the 120 Hz spring morph and AudioRecord start at t=0
         recordStartElapsedMs = SystemClock.elapsedRealtime()
@@ -128,7 +138,11 @@ class DictationCoordinator(
 
         // Open (or wake from standby in ~220-370 ms) the native ASR session in parallel with mic capture
         sessionInitJob = scope.launch {
-            val vocabContext = lexicon.buildContextPayload(includeAutoLearned = settings.autoLearnVocabulary)
+            val vocabContext = lexicon.buildContextPayload(
+                includeAutoLearned = settings.autoLearnVocabulary,
+                fieldContextText = fieldContextText,
+                targetPackage = targetPackage
+            )
             val sessionOk = asrEngine.openNativeSession(
                 token = token,
                 packId = settings.activePackId,
@@ -227,7 +241,10 @@ class DictationCoordinator(
                 token = token,
                 fillerCleanup = settings.fillerCleanup
             )
-            val cleanText = lexicon.applyPreferredSpelling(outcome.text.trim())
+            val cleanText = lexicon.applyPreferredSpelling(
+                text = outcome.text.trim(),
+                surroundingContext = activeFieldContext
+            )
             if (cleanText.isEmpty()) {
                 if (liveSession != null) {
                     TextInjector.revertLiveInsertion(liveSession)
@@ -252,7 +269,35 @@ class DictationCoordinator(
                 preservedProperWords = preservedProper
             )
             if (settings.autoLearnVocabulary) {
-                lexicon.learnFromTranscriptAsync(formattedForVault)
+                lexicon.learnFromTranscriptAsync(
+                    transcript = formattedForVault,
+                    targetPackage = injection.targetPackage
+                )
+                // Watch the injected field briefly (max 20 s, 0 standby IPC) to automatically learn
+                // any manual typo correction the user makes before sending.
+                val targetPkg = injection.targetPackage
+                if (injection.mode == DeliveryMode.INJECTED_TO_CHAT &&
+                    !targetPkg.isNullOrBlank() &&
+                    injection.fullFieldText.isNotBlank() &&
+                    injection.injectedText.isNotBlank()
+                ) {
+                    HexAccessibilityService.activeInstance?.beginCorrectionWatch(
+                        PostDictationCorrectionWatch(
+                            targetPackage = targetPkg,
+                            prefixBeforeCursor = injection.prefixBeforeCursor,
+                            suffixAfterCursor = injection.suffixAfterCursor,
+                            injectedText = injection.injectedText,
+                            fullInjectedText = injection.fullFieldText,
+                            onCommitEditedSegment = { editedSegment ->
+                                lexicon.learnFromFieldEdit(
+                                    dictatedText = injection.injectedText,
+                                    editedText = editedSegment,
+                                    fieldPrefixBefore = injection.prefixBeforeCursor
+                                )
+                            }
+                        )
+                    )
+                }
             }
             vault.record(
                 VaultEntry(
@@ -312,7 +357,10 @@ class DictationCoordinator(
                 }
                 val latest = asrEngine.livePreviewText.value
                 if (latest.isNotBlank()) {
-                    val normalizedLive = lexicon.applyPreferredSpelling(latest)
+                    val normalizedLive = lexicon.applyPreferredSpelling(
+                        text = latest,
+                        surroundingContext = activeFieldContext
+                    )
                     TextInjector.updateLiveInsertion(
                         session = session,
                         liveTranscript = normalizedLive,
@@ -342,6 +390,17 @@ class DictationCoordinator(
                 }
                 nextSec = actualSec + 1
             }
+        }
+    }
+
+    private fun buildFieldContext(session: LiveInsertionSession?): String {
+        if (session == null) return ""
+        val prefix = session.prefixBeforeCursor.takeLast(200).trim()
+        val suffix = session.suffixAfterCursor.take(60).trim()
+        return when {
+            prefix.isNotEmpty() && suffix.isNotEmpty() -> "$prefix $suffix"
+            prefix.isNotEmpty() -> prefix
+            else -> suffix
         }
     }
 

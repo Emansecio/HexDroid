@@ -77,7 +77,9 @@ fun EnginesScreen(
     onAddVocabInput: (String) -> Boolean,
     onRemoveSavedVocab: (String) -> Unit,
     onPromoteLearnedWord: (String) -> Unit,
-    onDismissLearnedWord: (String) -> Unit
+    onDismissLearnedWord: (String) -> Unit,
+    onPromoteAutoCorrection: (String) -> Unit,
+    onDismissAutoCorrection: (String) -> Unit
 ) {
     val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var vocabDraft by remember { mutableStateOf("") }
@@ -120,6 +122,9 @@ fun EnginesScreen(
                 )
                 val summary = buildString {
                     append("${lexicon.saved.size} salvas")
+                    if (lexicon.autoCorrections.isNotEmpty()) {
+                        append(" · ${lexicon.autoCorrections.size} correções")
+                    }
                     if (learnedActive.isNotEmpty()) {
                         append(" · ${learnedActive.size} aprendidas")
                     }
@@ -229,11 +234,77 @@ fun EnginesScreen(
 
             Spacer(Modifier.height(14.dp))
             EngineToggleRow(
-                title = "Aprender palavras frequentes",
-                subtitle = "Memoriza termos que você repete e aumenta a precisão automaticamente.",
+                title = "Aprender erros e palavras no automático",
+                subtitle = "Usa o texto do campo como contexto, memoriza correções feitas por você e reforça termos frequentes.",
                 checked = settings.autoLearnVocabulary,
                 onCheckedChange = onToggleAutoLearn
             )
+
+            if (settings.autoLearnVocabulary && lexicon.autoCorrections.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Correções aprendidas (toque para fixar)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = HexPalette.InkSubtle
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val visibleFixes = lexicon.autoCorrections.take(12)
+                    for (i in visibleFixes.indices) {
+                        val fix = visibleFixes[i]
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(HexPalette.CanvasVoid)
+                                .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onPromoteAutoCorrection(fix.id) }
+                                    .padding(horizontal = 2.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Fixar ${fix.rightPhrase}",
+                                    tint = HexPalette.EmeraldInjected,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "${fix.wrongPhrase} → ${fix.rightPhrase}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = HexPalette.InkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onDismissAutoCorrection(fix.id) }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Ignorar correção ${fix.wrongPhrase}",
+                                    tint = HexPalette.InkDisabled,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             if (settings.autoLearnVocabulary && learnedActive.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))

@@ -392,6 +392,12 @@ private fun HexMainRoot(
                             },
                             onDismissLearnedWord = { key ->
                                 app.lexicon.dismissLearned(key)
+                            },
+                            onPromoteAutoCorrection = { ruleId ->
+                                app.lexicon.promoteAutoCorrection(ruleId)
+                            },
+                            onDismissAutoCorrection = { ruleId ->
+                                app.lexicon.dismissAutoCorrection(ruleId)
                             }
                         )
                     }

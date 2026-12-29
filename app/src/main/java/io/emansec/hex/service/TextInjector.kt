@@ -15,7 +15,12 @@ import java.util.Locale
 
 data class InjectionResult(
     val mode: DeliveryMode,
-    val targetAppLabel: String
+    val targetAppLabel: String,
+    val targetPackage: String? = null,
+    val prefixBeforeCursor: String = "",
+    val suffixAfterCursor: String = "",
+    val injectedText: String = "",
+    val fullFieldText: String = ""
 )
 
 enum class CapitalizationContext {
@@ -495,7 +500,15 @@ object TextInjector {
                 copyToClipboard(context, formattedClip, markSensitive = false)
             }
             val label = resolveFriendlyAppName(context, session.targetPackage)
-            return InjectionResult(DeliveryMode.INJECTED_TO_CHAT, label)
+            return InjectionResult(
+                mode = DeliveryMode.INJECTED_TO_CHAT,
+                targetAppLabel = label,
+                targetPackage = session.targetPackage,
+                prefixBeforeCursor = session.prefixBeforeCursor,
+                suffixAfterCursor = session.suffixAfterCursor,
+                injectedText = formattedClip,
+                fullFieldText = session.lastWrittenFullText
+            )
         }
 
         return deliverTranscript(context, trimmed, alwaysCopyClipboard, preservedProperWords)
@@ -548,9 +561,11 @@ object TextInjector {
             val hasValidSelection = selStart >= 0 && selEnd >= 0 && selStart <= base.length && selEnd <= base.length
             val start = if (hasValidSelection) minOf(selStart, selEnd) else base.length
             val end = if (hasValidSelection) maxOf(selStart, selEnd) else base.length
+            val prefix = base.substring(0, start)
+            val suffix = base.substring(end)
             val (newFullText, newCaret) = spliceAroundAnchor(
-                prefixBeforeCursor = base.substring(0, start),
-                suffixAfterCursor = base.substring(end),
+                prefixBeforeCursor = prefix,
+                suffixAfterCursor = suffix,
                 dictatedText = trimmed,
                 isFinal = true,
                 preservedProperWords = preservedProperWords
@@ -568,7 +583,20 @@ object TextInjector {
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCaret)
                 }
                 targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
-                return InjectionResult(DeliveryMode.INJECTED_TO_CHAT, appLabel)
+                val formattedSegment = formatDictatedTextForContext(
+                    dictatedText = trimmed,
+                    context = detectCapitalizationContext(prefix),
+                    preservedProperWords = preservedProperWords
+                )
+                return InjectionResult(
+                    mode = DeliveryMode.INJECTED_TO_CHAT,
+                    targetAppLabel = appLabel,
+                    targetPackage = targetNode.packageName?.toString(),
+                    prefixBeforeCursor = prefix,
+                    suffixAfterCursor = suffix,
+                    injectedText = formattedSegment,
+                    fullFieldText = newFullText
+                )
             }
         }
 

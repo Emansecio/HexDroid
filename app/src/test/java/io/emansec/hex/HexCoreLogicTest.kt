@@ -5,6 +5,7 @@ import io.emansec.hex.asr.TinyAsrTranscriptAccumulator
 import io.emansec.hex.data.LexiconSnapshot
 import io.emansec.hex.data.PersonalLexiconLogic
 import io.emansec.hex.service.CapitalizationContext
+import io.emansec.hex.service.HexAccessibilityService
 import io.emansec.hex.service.TextInjector
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -391,5 +392,117 @@ class HexCoreLogicTest {
         assertTrue("Antigravity" in candidates)
         assertFalse("Kubernetes" in candidates)
         assertFalse(candidates.any { it.equals("Para", ignoreCase = true) })
+    }
+
+    @Test
+    fun automaticCorrectionLearner_capturesPhoneticFixesRejectsMindChangesAndUsesContext() {
+        var snap = LexiconSnapshot()
+
+        // 1. Real ASR mishearings edited before sending are learned automatically
+        snap = PersonalLexiconLogic.recordAutomaticCorrections(
+            current = snap,
+            dictatedText = "Vou subir o projeto no super base hoje.",
+            editedText = "Vou subir o projeto no Supabase hoje.",
+            nowMs = 1_000L
+        )
+        snap = PersonalLexiconLogic.recordAutomaticCorrections(
+            current = snap,
+            dictatedText = "Estou testando o clode na eman seque.",
+            editedText = "Estou testando o Claude na Emansec.",
+            nowMs = 2_000L
+        )
+
+        assertTrue(snap.autoCorrections.any { it.wrongPhrase == "super base" && it.rightPhrase == "Supabase" && !it.requiresContext })
+        assertTrue(snap.autoCorrections.any { it.wrongPhrase == "clode" && it.rightPhrase == "Claude" && !it.requiresContext })
+        assertTrue(snap.autoCorrections.any { it.wrongPhrase == "eman seque" && it.rightPhrase == "Emansec" && !it.requiresContext })
+
+        // Learned corrections immediately fix future dictations AND enter TinyASR's title tier
+        val fixed = PersonalLexiconLogic.applyPreferredSpelling(
+            text = "Abri o clode conectado no super base da eman seque.",
+            saved = snap.saved,
+            autoCorrections = snap.autoCorrections,
+            learned = snap.learned
+        )
+        assertEquals("Abri o Claude conectado no Supabase da Emansec.", fixed)
+
+        val payload = PersonalLexiconLogic.buildContextPayload(
+            snapshot = snap,
+            includeAutoLearned = true,
+            fieldContextText = "Revisando o Worker do Cloudflare antes do deploy"
+        )
+        assertTrue(payload.title.contains("Supabase"))
+        assertTrue(payload.title.contains("Claude"))
+        assertTrue(payload.title.contains("Emansec"))
+        assertTrue(payload.description.contains("Cloudflare"))
+
+        // 2. Semantic mind-changes & full rewrites are cleanly rejected (zero junk rules)
+        val beforeJunk = snap.autoCorrections.size
+        snap = PersonalLexiconLogic.recordAutomaticCorrections(
+            current = snap,
+            dictatedText = "Vamos fechar isso amanhã em casa.",
+            editedText = "Vamos fechar isso quinta no escritório.",
+            nowMs = 3_000L
+        )
+        snap = PersonalLexiconLogic.recordAutomaticCorrections(
+            current = snap,
+            dictatedText = "Bom dia tudo bem com você",
+            editedText = "Mudei completamente de ideia sobre o contrato",
+            nowMs = 4_000L
+        )
+        assertEquals(beforeJunk, snap.autoCorrections.size)
+
+        // 3. Medium-confidence fix scopes to surrounding context on hit 1, promotes to global on hit 2
+        snap = PersonalLexiconLogic.recordAutomaticCorrections(
+            current = snap,
+            dictatedText = "Migrei a tabela do banco para o pos gris.",
+            editedText = "Migrei a tabela do banco para o Postgres.",
+            nowMs = 5_000L
+        )
+        val pgRule = snap.autoCorrections.firstOrNull { it.rightPhrase == "Postgres" }
+        assertTrue(pgRule != null)
+
+        // Even with context-gated rule, works when surrounding field prefix provides context ("tabela")
+        val withFieldCtx = PersonalLexiconLogic.applyPreferredSpelling(
+            text = "subindo no pos gris",
+            saved = snap.saved,
+            autoCorrections = snap.autoCorrections,
+            learned = snap.learned,
+            surroundingContext = "A tabela do banco está"
+        )
+        assertEquals("subindo no Postgres", withFieldCtx)
+
+        // 4. Compound-split rescue heals "fast api" -> "FastAPI" and "git hub" -> "GitHub" without alias
+        snap = PersonalLexiconLogic.upsertSaved(snap, term = "FastAPI")
+        snap = PersonalLexiconLogic.upsertSaved(snap, term = "GitHub")
+        val fused = PersonalLexiconLogic.applyPreferredSpelling(
+            text = "Subi o serviço em fast api direto no git hub.",
+            saved = snap.saved,
+            autoCorrections = snap.autoCorrections,
+            learned = snap.learned
+        )
+        assertEquals("Subi o serviço em FastAPI direto no GitHub.", fused)
+
+        // 5. Per-app context boosts app-specific rare terms into caption
+        snap = PersonalLexiconLogic.learnFromTranscript(
+            current = snap,
+            transcript = "Rodando Terraform no Proxmox agora.",
+            targetPackage = "com.termux",
+            nowMs = 6_000L
+        )
+        val termuxPayload = PersonalLexiconLogic.buildContextPayload(
+            snapshot = snap,
+            includeAutoLearned = true,
+            targetPackage = "com.termux"
+        )
+        assertTrue(termuxPayload.caption.contains("Terraform"))
+        assertTrue(termuxPayload.caption.contains("Proxmox"))
+
+        // 6. Segment isolation strips pre-existing prefix and suffix cleanly
+        val isolated = HexAccessibilityService.extractEditedSegment(
+            fullEditedText = "Oi pessoal, Vou subir no Supabase hoje. Abraços!",
+            prefixBeforeCursor = "Oi pessoal,",
+            suffixAfterCursor = "Abraços!"
+        )
+        assertEquals("Vou subir no Supabase hoje.", isolated)
     }
 }
